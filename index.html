@@ -1,0 +1,432 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Student Workload Heatmap Generator</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        .sticky-col {
+            position: sticky;
+            left: 0;
+            background: white;
+            z-index: 10;
+        }
+    </style>
+</head>
+<body class="min-h-screen bg-gradient-to-br from-blue-50 to-indigo-100 p-4 md:p-8">
+    <div class="max-w-7xl mx-auto">
+        <div class="bg-white rounded-lg shadow-lg p-6 md:p-8">
+            <!-- Header -->
+            <div class="flex items-center gap-3 mb-6">
+                <svg class="w-8 h-8 text-indigo-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z"></path>
+                </svg>
+                <h1 class="text-2xl md:text-3xl font-bold text-gray-800">
+                    Student Workload Heatmap Generator
+                </h1>
+            </div>
+            
+            <p class="text-gray-600 mb-6">
+                Upload Excel files for your courses to visualize assignment and quiz workload distribution across the semester.
+            </p>
+
+            <!-- Semester Start Date -->
+            <div class="mb-6">
+                <label class="block text-sm font-medium text-gray-700 mb-2">
+                    📅 Semester Start Date
+                </label>
+                <input
+                    type="date"
+                    id="startDate"
+                    value="2025-09-20"
+                    class="border border-gray-300 rounded-lg px-4 py-2"
+                />
+            </div>
+
+            <!-- Course Upload Section -->
+            <div class="mb-6">
+                <div class="flex justify-between items-center mb-4">
+                    <h2 class="text-xl font-semibold text-gray-800">Courses</h2>
+                    <button
+                        id="addCourseBtn"
+                        class="bg-indigo-600 text-white px-4 py-2 rounded-lg hover:bg-indigo-700 transition-colors"
+                    >
+                        + Add Course
+                    </button>
+                </div>
+
+                <div id="coursesContainer" class="space-y-4"></div>
+            </div>
+
+            <!-- Error Message -->
+            <div id="errorMessage" class="hidden bg-red-50 border border-red-200 rounded-lg p-4 mb-6">
+                <div class="flex items-center gap-2 text-red-800">
+                    <span>⚠️</span>
+                    <p id="errorText" class="font-semibold"></p>
+                </div>
+            </div>
+
+            <!-- Generate Button -->
+            <button
+                id="generateBtn"
+                class="w-full bg-green-600 text-white px-6 py-3 rounded-lg hover:bg-green-700 transition-colors font-semibold"
+            >
+                Generate Heatmap
+            </button>
+
+            <!-- Heatmap Display -->
+            <div id="heatmapContainer" class="hidden mt-8"></div>
+        </div>
+    </div>
+
+    <script>
+        const WEIGHTS = {
+            assignment: 2,
+            quiz: 3
+        };
+
+        let courses = [];
+
+        function showError(message) {
+            document.getElementById('errorText').textContent = message;
+            document.getElementById('errorMessage').classList.remove('hidden');
+        }
+
+        function hideError() {
+            document.getElementById('errorMessage').classList.add('hidden');
+        }
+
+        function addCourse() {
+            if (courses.length >= 6) {
+                showError('Maximum 6 courses allowed');
+                return;
+            }
+
+            const courseId = Date.now();
+            courses.push({
+                id: courseId,
+                name: '',
+                fileName: '',
+                assignments: [],
+                processed: false
+            });
+
+            renderCourses();
+        }
+
+        function removeCourse(id) {
+            courses = courses.filter(c => c.id !== id);
+            renderCourses();
+            document.getElementById('heatmapContainer').classList.add('hidden');
+        }
+
+        function updateCourseName(id, name) {
+            const course = courses.find(c => c.id === id);
+            if (course) course.name = name;
+        }
+
+        async function processExcelFile(file, courseId) {
+            try {
+                const data = await file.arrayBuffer();
+                const workbook = XLSX.read(data, { type: 'array' });
+                const firstSheet = workbook.Sheets[workbook.SheetNames[0]];
+                const jsonData = XLSX.utils.sheet_to_json(firstSheet, { header: 1, defval: '' });
+
+                let weekRowIndex = -1;
+                for (let i = 0; i < jsonData.length; i++) {
+                    const row = jsonData[i];
+                    for (let j = 0; j < row.length; j++) {
+                        if (row[j] && row[j].toString().toLowerCase().trim() === 'week') {
+                            weekRowIndex = i;
+                            break;
+                        }
+                    }
+                    if (weekRowIndex !== -1) break;
+                }
+
+                if (weekRowIndex === -1) {
+                    throw new Error('No row with "week" found');
+                }
+
+                const weekRow = jsonData[weekRowIndex];
+                const taskColumns = [];
+                
+                for (let colIndex = 0; colIndex < weekRow.length; colIndex++) {
+                    const cellValue = weekRow[colIndex]?.toString().toLowerCase().trim() || '';
+                    if (cellValue.includes('assignment') || cellValue.includes('quiz')) {
+                        taskColumns.push({
+                            index: colIndex,
+                            name: weekRow[colIndex],
+                            type: cellValue.includes('quiz') ? 'quiz' : 'assignment'
+                        });
+                    }
+                }
+
+                if (taskColumns.length === 0) {
+                    throw new Error('No assignment or quiz columns found');
+                }
+
+                const assignments = [];
+                let reachedWeek14 = false;
+                
+                for (let rowIndex = weekRowIndex + 1; rowIndex < jsonData.length; rowIndex++) {
+                    const row = jsonData[rowIndex];
+                    
+                    let weekNumber = null;
+                    for (let colIndex = 0; colIndex < row.length; colIndex++) {
+                        const cellValue = row[colIndex]?.toString().trim() || '';
+                        const weekMatch = cellValue.match(/(?:week\s*)?(\d+)/i);
+                        if (weekMatch) {
+                            weekNumber = parseInt(weekMatch[1]);
+                            break;
+                        }
+                    }
+
+                    if (weekNumber) {
+                        if (reachedWeek14) break;
+                        
+                        taskColumns.forEach(col => {
+                            const cellValue = row[col.index]?.toString().trim() || '';
+                            if (cellValue && cellValue.toLowerCase() !== 'n/a' && cellValue !== '-') {
+                                assignments.push({
+                                    week: weekNumber - 1,
+                                    weekDisplay: weekNumber,
+                                    type: col.type,
+                                    name: cellValue,
+                                    weight: WEIGHTS[col.type],
+                                    column: col.name
+                                });
+                            }
+                        });
+                        
+                        if (weekNumber === 14) {
+                            reachedWeek14 = true;
+                        }
+                    }
+                }
+
+                const course = courses.find(c => c.id === courseId);
+                if (course) {
+                    course.fileName = file.name;
+                    course.assignments = assignments;
+                    course.processed = true;
+                }
+
+                hideError();
+                renderCourses();
+            } catch (err) {
+                showError(`Error processing ${file.name}: ${err.message}`);
+            }
+        }
+
+        function handleFileUpload(e, courseId) {
+            const file = e.target.files[0];
+            if (!file) return;
+
+            if (!file.name.match(/\.(xlsx|xls)$/)) {
+                showError('Please upload a valid Excel file (.xlsx or .xls)');
+                return;
+            }
+
+            processExcelFile(file, courseId);
+        }
+
+        function renderCourses() {
+            const container = document.getElementById('coursesContainer');
+            container.innerHTML = '';
+
+            courses.forEach((course, index) => {
+                const courseDiv = document.createElement('div');
+                courseDiv.className = 'border border-gray-300 rounded-lg p-4 bg-gray-50';
+                courseDiv.innerHTML = `
+                    <div class="flex items-start gap-4">
+                        <div class="flex-1">
+                            <input
+                                type="text"
+                                placeholder="Course ${index + 1} Name"
+                                value="${course.name}"
+                                onchange="updateCourseName(${course.id}, this.value)"
+                                class="w-full border border-gray-300 rounded-lg px-4 py-2 mb-3"
+                            />
+                            
+                            <div class="flex items-center gap-4">
+                                <label class="flex items-center gap-2 bg-indigo-600 text-white px-4 py-2 rounded-lg hover:bg-indigo-700 transition-colors cursor-pointer">
+                                    📤 Choose File
+                                    <input
+                                        type="file"
+                                        accept=".xlsx,.xls"
+                                        onchange="handleFileUpload(event, ${course.id})"
+                                        class="hidden"
+                                    />
+                                </label>
+                                ${course.fileName ? `
+                                    <span class="text-sm text-gray-600 flex items-center gap-2">
+                                        ✅ ${course.fileName}
+                                    </span>
+                                ` : ''}
+                            </div>
+
+                            ${course.processed ? `
+                                <p class="text-sm text-green-600 mt-2">
+                                    ✓ Found ${course.assignments.length} task(s)
+                                </p>
+                            ` : ''}
+                        </div>
+
+                        <button
+                            onclick="removeCourse(${course.id})"
+                            class="text-red-600 hover:text-red-800 text-xl"
+                        >
+                            ✕
+                        </button>
+                    </div>
+                `;
+                container.appendChild(courseDiv);
+            });
+        }
+
+        function getColorForLoad(load) {
+            if (load === 0) return 'bg-gray-100';
+            if (load <= 15) return 'bg-green-200';
+            if (load <= 30) return 'bg-yellow-200';
+            if (load <= 45) return 'bg-orange-300';
+            return 'bg-red-400';
+        }
+
+        function getWeekLabel(weekIndex) {
+            const startDate = document.getElementById('startDate').value;
+            const date = new Date(startDate);
+            date.setDate(date.getDate() + (weekIndex * 7));
+            return `W${weekIndex + 1}\n${date.getMonth() + 1}/${date.getDate()}`;
+        }
+
+        function generateHeatmap() {
+            const processedCourses = courses.filter(c => c.processed && c.assignments.length > 0);
+            
+            if (processedCourses.length === 0) {
+                showError('Please upload and process at least one course file');
+                return;
+            }
+
+            const matrix = {};
+            processedCourses.forEach(course => {
+                const courseName = course.name || course.fileName;
+                matrix[courseName] = Array(16).fill(0);
+                
+                course.assignments.forEach(assignment => {
+                    if (assignment.week >= 0 && assignment.week < 16) {
+                        matrix[courseName][assignment.week] += assignment.weight;
+                    }
+                });
+            });
+
+            const weeklyTotals = Array(16).fill(0);
+            Object.values(matrix).forEach(courseWeeks => {
+                courseWeeks.forEach((load, week) => {
+                    weeklyTotals[week] += load;
+                });
+            });
+
+            renderHeatmap(matrix, weeklyTotals);
+            hideError();
+        }
+
+        function renderHeatmap(matrix, weeklyTotals) {
+            const container = document.getElementById('heatmapContainer');
+            container.classList.remove('hidden');
+
+            let tableHTML = `
+                <h2 class="text-2xl font-bold text-gray-800 mb-4">
+                    Workload Distribution Heatmap
+                </h2>
+
+                <div class="overflow-x-auto">
+                    <table class="w-full border-collapse">
+                        <thead>
+                            <tr>
+                                <th class="border border-gray-300 p-2 bg-gray-100 sticky-col">Course</th>
+            `;
+
+            for (let i = 0; i < 16; i++) {
+                tableHTML += `<th class="border border-gray-300 p-2 bg-gray-100 text-xs whitespace-pre">${getWeekLabel(i)}</th>`;
+            }
+
+            tableHTML += `</tr></thead><tbody>`;
+
+            Object.entries(matrix).forEach(([courseName, weeks]) => {
+                tableHTML += `<tr><td class="border border-gray-300 p-2 font-semibold sticky-col">${courseName}</td>`;
+                weeks.forEach(load => {
+                    tableHTML += `<td class="border border-gray-300 p-2 text-center ${getColorForLoad(load)}">${load > 0 ? load : ''}</td>`;
+                });
+                tableHTML += `</tr>`;
+            });
+
+            tableHTML += `<tr class="font-bold"><td class="border border-gray-300 p-2 bg-indigo-100 sticky-col">Total</td>`;
+            weeklyTotals.forEach(total => {
+                tableHTML += `<td class="border border-gray-300 p-2 text-center bg-indigo-100">${total > 0 ? total : ''}</td>`;
+            });
+            tableHTML += `</tr></tbody></table></div>`;
+
+            tableHTML += `
+                <div class="mt-6 flex items-center gap-4 flex-wrap">
+                    <span class="font-semibold">Load Level:</span>
+                    <div class="flex items-center gap-2">
+                        <div class="w-8 h-8 bg-green-200 border"></div>
+                        <span class="text-sm">Light (1-15)</span>
+                    </div>
+                    <div class="flex items-center gap-2">
+                        <div class="w-8 h-8 bg-yellow-200 border"></div>
+                        <span class="text-sm">Moderate (16-30)</span>
+                    </div>
+                    <div class="flex items-center gap-2">
+                        <div class="w-8 h-8 bg-orange-300 border"></div>
+                        <span class="text-sm">Heavy (31-45)</span>
+                    </div>
+                    <div class="flex items-center gap-2">
+                        <div class="w-8 h-8 bg-red-400 border"></div>
+                        <span class="text-sm">Overloaded (46+)</span>
+                    </div>
+                </div>
+            `;
+
+            const overloadedWeeks = weeklyTotals.map((total, index) => ({ total, week: index + 1 }))
+                                              .filter(w => w.total > 30);
+
+            if (overloadedWeeks.length > 0) {
+                tableHTML += `
+                    <div class="mt-6 bg-blue-50 border border-blue-200 rounded-lg p-4">
+                        <h3 class="font-semibold text-blue-900 mb-2">Analysis:</h3>
+                        <p class="text-blue-800 mb-2">🚨 Overloaded weeks detected:</p>
+                        <ul class="list-disc list-inside text-blue-800">
+                `;
+                overloadedWeeks.forEach(w => {
+                    tableHTML += `<li>Week ${w.week}: ${w.total} points</li>`;
+                });
+                tableHTML += `
+                        </ul>
+                        <p class="text-blue-800 mt-2">
+                            💡 Consider redistributing assignments or starting work early for these weeks.
+                        </p>
+                    </div>
+                `;
+            } else {
+                tableHTML += `
+                    <div class="mt-6 bg-blue-50 border border-blue-200 rounded-lg p-4">
+                        <h3 class="font-semibold text-blue-900 mb-2">Analysis:</h3>
+                        <p class="text-blue-800">
+                            ✅ Workload looks well-balanced across the semester!
+                        </p>
+                    </div>
+                `;
+            }
+
+            container.innerHTML = tableHTML;
+        }
+
+        document.getElementById('addCourseBtn').addEventListener('click', addCourse);
+        document.getElementById('generateBtn').addEventListener('click', generateHeatmap);
+    </script>
+</body>
+</html>
